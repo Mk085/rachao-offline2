@@ -1,0 +1,312 @@
+name: APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable}
+      - name: Criar o projeto
+        run: |
+          flutter create rachao --platforms=android
+          cd rachao
+          cat > pubspec.yaml <<'FIM_PUBSPEC'
+          name: rachao
+          publish_to: none
+          version: 0.1.0+1
+          environment:
+            sdk: ^3.4.0
+          dependencies:
+            flutter:
+              sdk: flutter
+            shared_preferences: ^2.3.0
+          flutter:
+            uses-material-design: true
+          FIM_PUBSPEC
+          cat > lib/main.dart <<'FIM_DART'
+          import 'dart:convert';
+          import 'package:flutter/material.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          const modalities = ['Futsal', 'Society', 'Campo'];
+          const keeperModes = ['Obrigatório', 'Separado', 'Como linha'];
+          late SharedPreferences prefs;
+          List<dynamic> matches = [];
+
+          void save() => prefs.setString('matches', jsonEncode(matches));
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            prefs = await SharedPreferences.getInstance();
+            matches = jsonDecode(prefs.getString('matches') ?? '[]');
+            runApp(MaterialApp(
+              title: 'Rachão',
+              theme: ThemeData(colorSchemeSeed: const Color(0xFF0B6B45)),
+              home: const Home(),
+            ));
+          }
+
+          void toast(BuildContext c, String m) =>
+              ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
+
+          Future<String?> ask(BuildContext context, String title) {
+            var value = '';
+            return showDialog<String>(
+              context: context,
+              builder: (c) => AlertDialog(
+                title: Text(title),
+                content: TextField(autofocus: true, onChanged: (v) => value = v),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c, value.trim()), child: const Text('OK')),
+                ],
+              ),
+            );
+          }
+
+          String when(String iso) {
+            final d = DateTime.parse(iso);
+            String two(int n) => n.toString().padLeft(2, '0');
+            return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+          }
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home> {
+            Future<void> create() async {
+              final name = await ask(context, 'Nome do rachão');
+              if (name == null || name.isEmpty || !mounted) return;
+              final place = await ask(context, 'Local e cidade');
+              if (place == null || place.isEmpty || !mounted) return;
+              final modality = await showDialog<String>(
+                context: context,
+                builder: (c) => SimpleDialog(title: const Text('Modalidade'), children: [
+                  for (final m in modalities)
+                    SimpleDialogOption(onPressed: () => Navigator.pop(c, m), child: Text(m)),
+                ]),
+              );
+              if (modality == null || !mounted) return;
+              final date = await showDatePicker(
+                  context: context,
+                  initialDate: DateTime.now(),
+                  firstDate: DateTime.now(),
+                  lastDate: DateTime.now().add(const Duration(days: 365)));
+              if (date == null || !mounted) return;
+              final time = await showTimePicker(context: context, initialTime: TimeOfDay.now());
+              if (time == null || !mounted) return;
+              final max = int.tryParse(await ask(context, 'Quantidade de vagas') ?? '');
+              if (!mounted) return;
+              if (max == null || max < 2 || max > 100) return toast(context, 'Vagas: de 2 a 100.');
+              setState(() => matches.add({
+                    'name': name,
+                    'place': place,
+                    'modality': modality,
+                    'at': DateTime(date.year, date.month, date.day, time.hour, time.minute)
+                        .toIso8601String(),
+                    'max': max,
+                    'players': [],
+                    'draw': null,
+                  }));
+              save();
+            }
+
+            @override
+            Widget build(BuildContext context) => Scaffold(
+                  appBar: AppBar(title: const Text('Meus rachões')),
+                  floatingActionButton: FloatingActionButton.extended(
+                      onPressed: create,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Novo rachão')),
+                  body: matches.isEmpty
+                      ? const Center(child: Text('Crie seu primeiro rachão.'))
+                      : ListView(children: [
+                          for (final m in matches)
+                            ListTile(
+                              title: Text(m['name']),
+                              subtitle: Text('${m['modality']}, ${when(m['at'])}\n${m['place']}'),
+                              isThreeLine: true,
+                              onTap: () async {
+                                await Navigator.push(context,
+                                    MaterialPageRoute(builder: (_) => MatchPage(m)));
+                                setState(() {});
+                              },
+                            ),
+                        ]),
+                );
+          }
+
+          class MatchPage extends StatefulWidget {
+            const MatchPage(this.match, {super.key});
+            final Map<String, dynamic> match;
+            @override
+            State<MatchPage> createState() => _MatchPageState();
+          }
+
+          class _MatchPageState extends State<MatchPage> {
+            int mode = 2;
+            Map<String, dynamic> get m => widget.match;
+            List get players => m['players'];
+            List get confirmed => players.where((p) => p['confirmed'] != null).toList()
+              ..sort((a, b) => (a['confirmed'] as int).compareTo(b['confirmed']));
+
+            void change(VoidCallback f, {bool clearDraw = true}) {
+              setState(() {
+                f();
+                if (clearDraw) m['draw'] = null;
+              });
+              save();
+            }
+
+            Future<void> addPlayer() async {
+              final name = await ask(context, 'Nome do jogador');
+              if (name == null || name.isEmpty || !mounted) return;
+              if (players.any((p) => p['name'].toLowerCase() == name.toLowerCase())) {
+                return toast(context, 'Jogador já está na lista.');
+              }
+              change(() => players
+                  .add({'name': name, 'keeper': false, 'confirmed': null, 'score': null}),
+                  clearDraw: false);
+            }
+
+            Future<void> rate(Map p) async {
+              final text = await ask(context, 'Nota de ${p['name']} (0,0 a 10,0)');
+              if (text == null || !mounted) return;
+              final n = double.tryParse(text.replaceAll(',', '.'));
+              if (n == null || n < 0 || n > 10) return toast(context, 'Nota inválida.');
+              change(() => p['score'] = (n * 10).round() / 10, clearDraw: false);
+            }
+
+            Future<void> editMax() async {
+              final n = int.tryParse(await ask(context, 'Quantidade de vagas') ?? '');
+              if (n == null || !mounted) return;
+              final used = confirmed.length.clamp(0, m['max'] as int);
+              if (n < used || n < 2 || n > 100) {
+                return toast(context, 'Mínimo: vagas ocupadas. Máximo: 100.');
+              }
+              change(() => m['max'] = n);
+            }
+
+            Future<void> draw() async {
+              final count = int.tryParse(await ask(context, 'Quantas equipes?') ?? '');
+              if (count == null || !mounted) return;
+              final size = int.tryParse(
+                  await ask(context, 'Jogadores por equipe (vazio = todos)') ?? '');
+              if (!mounted) return;
+              final pool = confirmed.take(m['max'] as int).toList();
+              if (count < 2 || pool.length < count || (size != null && size < 1)) {
+                return toast(context, 'Confira equipes, tamanho e confirmados.');
+              }
+              final teams = List.generate(count, (_) => <Map>[]);
+              final keepers = pool.where((p) => p['keeper'] == true).toList()..shuffle();
+              if (mode == 0) {
+                if (keepers.length < count) {
+                  return toast(context, 'Faltam goleiros: ${keepers.length} de $count.');
+                }
+                for (var i = 0; i < count; i++) {
+                  teams[i].add(keepers[i]);
+                  pool.remove(keepers[i]);
+                }
+              }
+              if (mode == 1) pool.removeWhere((p) => p['keeper'] == true);
+              final slots = size == null ? pool.length : size * count - (mode == 0 ? count : 0);
+              double score(Map p) => (p['score'] as num?)?.toDouble() ?? 5;
+              final line = pool.take(slots).toList()..shuffle();
+              line.sort((a, b) => score(b).compareTo(score(a)));
+              double total(List<Map> t) => t.fold(0, (s, p) => s + score(p));
+              for (final p in line) {
+                final open = [...teams]..sort((a, b) => a.length != b.length
+                    ? a.length.compareTo(b.length)
+                    : total(a).compareTo(total(b)));
+                open.first.add(p);
+              }
+              final out = pool.skip(slots).map((p) => p['name']).join(', ');
+              change(() => m['draw'] = [
+                    for (var i = 0; i < count; i++)
+                      'Time ${i + 1}: ${teams[i].map((p) => p['name']).join(', ')}',
+                    if (mode == 1) 'Goleiros: ${keepers.map((p) => p['name']).join(', ')}',
+                    if (out.isNotEmpty) 'De fora: $out',
+                  ], clearDraw: false);
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final order = confirmed;
+              final max = m['max'] as int;
+              String status(Map p) {
+                final i = order.indexOf(p);
+                if (i < 0) return 'Não confirmado';
+                return i < max ? 'Confirmado' : 'Espera ${i - max + 1}º';
+              }
+
+              return Scaffold(
+                appBar: AppBar(title: Text(m['name']), actions: [
+                  IconButton(
+                      tooltip: 'Alterar vagas', onPressed: editMax, icon: const Icon(Icons.edit)),
+                ]),
+                floatingActionButton: FloatingActionButton(
+                    tooltip: 'Adicionar jogador',
+                    onPressed: addPlayer,
+                    child: const Icon(Icons.person_add)),
+                body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 96), children: [
+                  Text('${order.length.clamp(0, max)} de $max vagas ocupadas'),
+                  for (final p in players)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Checkbox(
+                          value: p['confirmed'] != null,
+                          onChanged: (v) => change(() => p['confirmed'] =
+                              v == true ? DateTime.now().microsecondsSinceEpoch : null)),
+                      title: Text(p['name']),
+                      subtitle: Text('${status(p)}, nota ${p['score'] ?? '-'}'),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        FilterChip(
+                            label: const Text('GOL'),
+                            selected: p['keeper'],
+                            onSelected: (v) => change(() => p['keeper'] = v)),
+                        PopupMenuButton<String>(
+                          onSelected: (a) =>
+                              a == 'rate' ? rate(p) : change(() => players.remove(p)),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'rate', child: Text('Dar nota')),
+                            PopupMenuItem(value: 'remove', child: Text('Remover')),
+                          ],
+                        ),
+                      ]),
+                    ),
+                  const Divider(),
+                  const Text('Goleiro no sorteio'),
+                  SegmentedButton<int>(
+                    segments: [
+                      for (var i = 0; i < 3; i++)
+                        ButtonSegment(value: i, label: Text(keeperModes[i])),
+                    ],
+                    selected: {mode},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (s) => setState(() => mode = s.first),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton(onPressed: draw, child: const Text('Sortear equipes')),
+                  for (final t in (m['draw'] ?? []) as List) Card(child: ListTile(title: Text(t))),
+                ]),
+              );
+            }
+          }
+          FIM_DART
+          rm -rf test
+      - name: Compilar
+        run: cd rachao && flutter pub get && flutter build apk --release
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp rachao/build/app/outputs/flutter-apk/app-release.apk rachao.apk
+          gh release create "v$GITHUB_RUN_NUMBER" rachao.apk --repo "$GITHUB_REPOSITORY" --title "Rachão $GITHUB_RUN_NUMBER" --notes "APK de teste"
