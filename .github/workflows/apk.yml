@@ -7,9 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '21'}
+        with: {distribution: temurin, java-version: '17'}
       - uses: subosito/flutter-action@v2
-        with: {channel: stable, version: '3.50.4'}
+        with: {channel: stable}
       - name: Criar o projeto
         run: |
           flutter create rachao --platforms=android
@@ -50,7 +50,67 @@ jobs:
               prefs.setString('v2', jsonEncode({'players': players, 'matches': matches}));
           int overall(Data p) =>
               ((p['stats'] as List).fold<int>(0, (s, v) => s + (v as int)) / 6).round();
-          const positions = ['Goleiro', 'Zagueiro', 'Lateral', 'Volante', 'Meia', 'Atacante'];
+          const positions = {
+            'Campo': ['Goleiro', 'Zagueiro', 'Lateral', 'Volante', 'Meia', 'Atacante', 'Ponta'],
+            'Society': ['Goleiro', 'Zagueiro', 'Ala', 'Líbero', 'Meia', 'Atacante'],
+            'Futsal': ['Goleiro', 'Fixo', 'Ala', 'Pivô'],
+          };
+          const cardColors = {
+            'Ouro': [Color(0xFFFFF6D5), Color(0xFFE6CC80)],
+            'Prata': [Color(0xFFF4F6F8), Color(0xFFB8C2CA)],
+            'Bronze': [Color(0xFFE8B58A), Color(0xFF9C6238)],
+            'Especial': [Color(0xFFD9B8FF), Color(0xFF5EE7DF)],
+          };
+          String posOf(Data p, String modality) => p['posm']?[modality] ?? '-';
+          String allPos(Data p) {
+            final v = {...((p['posm'] ?? {}) as Map).values};
+            return v.isEmpty ? 'Sem posição' : v.join(', ');
+          }
+
+          Widget miniCard(Data p, String pos) => Container(
+              width: 68,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: cardColors[p['card'] ?? 'Ouro']!),
+                  borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(8), bottom: Radius.circular(24))),
+              child: DefaultTextStyle(
+                  style: const TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold),
+                  child: Column(children: [
+                    Text('${overall(p)} ${pos == '-' ? '' : pos.substring(0, 3).toUpperCase()}'),
+                    avatar(p),
+                    Text(p['name'], maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ])));
+
+          Widget pitch(List team, String modality) {
+            int line(String x) => ['Atacante', 'Pivô', 'Ponta'].contains(x) ? 0
+                : ['Volante', 'Líbero'].contains(x) ? 2
+                : ['Zagueiro', 'Lateral', 'Fixo'].contains(x) ? 3
+                : x == 'Goleiro' ? 4 : 1;
+            return Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(minHeight: 360),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFF2E7D32), Color(0xFF1B5E20)]),
+                  border: Border.all(color: Colors.white70, width: 2)),
+              child: Column(children: [
+                for (var i = 0; i < 5; i++) ...[
+                  Wrap(alignment: WrapAlignment.center, spacing: 12, runSpacing: 8, children: [
+                    for (final id in team)
+                      if (line(posOf(byId(id), modality)) == i)
+                        miniCard(byId(id), posOf(byId(id), modality)),
+                  ]),
+                  const SizedBox(height: 8),
+                  if (i == 1) const Divider(color: Colors.white54),
+                ]
+              ]),
+            );
+          }
+
           const palette = {'Branco': Colors.white, 'Preto': Colors.black, 'Vermelho': Colors.red,
             'Azul': Colors.blue, 'Verde': Colors.green, 'Amarelo': Colors.yellow,
             'Laranja': Colors.orange, 'Roxo': Colors.purple};
@@ -75,7 +135,7 @@ jobs:
           }
 
           Data newSession(String date) =>
-              {'date': date, 'ids': [], 'teams': null, 'goals': {}, 'assists': {}, 'week': []};
+              {'date': date, 'ids': [], 'teams': null, 'goals': {}, 'assists': {}, 'week': [], 'games': [], 'closed': false};
 
           void load(String text) {
             final d = jsonDecode(text);
@@ -83,6 +143,10 @@ jobs:
             matches = [for (final e in d['matches'] ?? []) Data.from(e)];
             for (final m in matches) {
               m['sessions'] ??= [];
+              m['playerIds'] ??= [];
+              for (final e in m['sessions']) {
+                e['games'] ??= [];
+              }
             }
           }
 
@@ -272,7 +336,7 @@ jobs:
                           child: ListTile(
                         leading: avatar(p),
                         title: Text(p['name']),
-                        subtitle: Text(p['pos'] ?? 'Sem posição'),
+                        subtitle: Text('${allPos(p)} - geral ${overall(p)}'),
                         trailing: IconButton(
                             icon: const Icon(Icons.edit), onPressed: () => go(PlayerForm(p))),
                         onTap: () => go(CardPage(p)),
@@ -327,7 +391,7 @@ jobs:
           class _PlayerFormState extends State<PlayerForm> {
             late final Data? old = widget.player;
             late final name = TextEditingController(text: old?['name']);
-            late String pos = old?['pos'] ?? 'Atacante';
+            late Map posm = Map.from(old?['posm'] ?? {});
             late String? photo = old?['photo'];
             late String? crest = old?['crest'];
             late List<int> stats = List<int>.from(old?['stats'] ?? [60, 60, 60, 60, 60, 60]);
@@ -347,8 +411,7 @@ jobs:
               };
               p.addAll({
                 'name': name.text.trim(),
-                'pos': pos,
-                'keeper': pos == 'Goleiro',
+                'posm': posm,
                 'photo': photo,
                 'crest': crest,
                 'stats': stats,
@@ -376,15 +439,17 @@ jobs:
                         label: Text(crest == null ? 'Adicionar escudo' : 'Trocar escudo')),
                     const SizedBox(height: 12),
                     field(name, 'Nome'),
-                    const Text('Posição'),
-                    Wrap(spacing: 8, children: [
-                      for (final x in positions)
-                        ChoiceChip(
-                            label: Text(x),
-                            selected: pos == x,
-                            onSelected: (_) => setState(() => pos = x)),
-                    ]),
-                    const SizedBox(height: 12),
+                    for (final mod in positions.entries) ...[
+                      Text('Posição no ${mod.key}'),
+                      Wrap(spacing: 8, children: [
+                        for (final x in mod.value)
+                          ChoiceChip(
+                              label: Text(x),
+                              selected: posm[mod.key] == x,
+                              onSelected: (_) => setState(() => posm[mod.key] = x)),
+                      ]),
+                      const SizedBox(height: 8),
+                    ],
                     for (var i = 0; i < 6; i++) ...[
                       Text('${names[i]}: ${stats[i]}'),
                       Slider(
@@ -400,6 +465,7 @@ jobs:
                           onPressed: () {
                             players.remove(old);
                             for (final m in matches) {
+                              m['playerIds'].remove(old!['id']);
                               for (final e in m['sessions']) {
                                 e['ids'].remove(old!['id']);
                                 e['week'].remove(old!['id']);
@@ -439,12 +505,7 @@ jobs:
             @override
             Widget build(BuildContext context) {
               final p = widget.player;
-              final o = stats(p['id'])['Time da semana']!;
-              final colors = o >= 5
-                  ? const [Color(0xFFFFE9A0), Color(0xFFC89B2C)]
-                  : o >= 1
-                      ? const [Color(0xFFF1F4F6), Color(0xFF9AA7B0)]
-                      : const [Color(0xFFE8B58A), Color(0xFF9C6238)];
+              final colors = cardColors[p['card'] ?? 'Ouro']!;
               const ink = Color(0xFF231A05);
               TextStyle style(double size) =>
                   TextStyle(color: ink, fontSize: size, fontWeight: FontWeight.w900);
@@ -466,8 +527,9 @@ jobs:
                       child: Column(children: [
                         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                           Column(children: [
-                            
-                            Text((p['pos'] ?? '---').substring(0, 3).toUpperCase(), style: style(24)),
+
+                            Text('${overall(p)}', style: style(48)),
+                            Text(allPos(p).split(',').first, style: style(14)),
                             if (p['crest'] != null)
                               Image.memory(base64Decode(p['crest']), width: 48, height: 48),
                           ]),
@@ -494,6 +556,16 @@ jobs:
                     ),
                   )),
                   const SizedBox(height: 16),
+                  Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+                    for (final c in cardColors.keys)
+                      ChoiceChip(
+                          label: Text(c),
+                          selected: (p['card'] ?? 'Ouro') == c,
+                          onSelected: (_) {
+                            setState(() => p['card'] = c);
+                            save();
+                          }),
+                  ]),
                   for (final e in stats(p['id']).entries)
                     ListTile(dense: true, title: Text(e.key), trailing: Text('${e.value}')),
                   const SizedBox(height: 16),
@@ -646,16 +718,49 @@ jobs:
                         Navigator.pop(context);
                       }),
                 ]),
-                floatingActionButton: FloatingActionButton.extended(
-                    label: const Text('Próxima semana'),
-                    onPressed: () {
-                      final next = list.isEmpty
-                          ? DateTime.now()
-                          : DateTime.parse(list.last['date']).add(const Duration(days: 7, hours: 12));
-                      setState(() => list.add(newSession(iso(next))));
-                      save();
-                    }),
                 body: ListView(padding: const EdgeInsets.all(12), children: [
+                  ExpansionTile(
+                      title: Text('Jogadores do racha (${m['playerIds'].length})'),
+                      children: [
+                        for (final p in players)
+                          CheckboxListTile(
+                              title: Text(p['name']),
+                              value: m['playerIds'].contains(p['id']),
+                              onChanged: (v) {
+                                setState(() => v == true
+                                    ? m['playerIds'].add(p['id'])
+                                    : m['playerIds'].remove(p['id']));
+                                save();
+                              }),
+                      ]),
+                  for (final weeks in [1, 4])
+                    OutlinedButton(
+                        onPressed: () {
+                          var d = list.isEmpty ? DateTime.now() : DateTime.parse(list.last['date']);
+                          setState(() {
+                            for (var i = 0; i < weeks; i++) {
+                              d = DateTime(d.year, d.month, d.day + 7);
+                              list.add(newSession(iso(d)));
+                            }
+                          });
+                          save();
+                        },
+                        child: Text(weeks == 1 ? 'Adicionar próxima semana' : 'Adicionar próximas 4 semanas')),
+                  OutlinedButton(
+                      onPressed: () async {
+                        final d = await showDatePicker(
+                            context: context,
+                            firstDate: DateTime(2025),
+                            lastDate: DateTime(2035),
+                            initialDate: DateTime.now());
+                        if (d == null) return;
+                        setState(() {
+                          list.add(newSession(iso(d)));
+                          list.sort((a, b) => (a['date'] as String).compareTo(b['date']));
+                        });
+                        save();
+                      },
+                      child: const Text('Escolher data')),
                   for (final e in list.reversed)
                     Card(
                         child: ListTile(
@@ -687,14 +792,95 @@ jobs:
               save();
             }
 
-            void draw() {
+            Future<bool> confirm(String text) async =>
+                await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(title: Text(text), actions: [
+                          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Não')),
+                          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sim')),
+                        ])) ==
+                true;
+
+            Future<void> addScore() async {
+              final teams = e['teams'] as List;
+              final colors = m['colors'] ?? palette.keys.toList();
+              var a = 0, b = 1;
+              final t = List.generate(4, (_) => TextEditingController());
+              final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => StatefulBuilder(
+                      builder: (c, set) => AlertDialog(
+                            title: const Text('Placar'),
+                            content: SingleChildScrollView(
+                                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              for (final side in [0, 1]) ...[
+                                DropdownButton<int>(
+                                    value: side == 0 ? a : b,
+                                    items: [
+                                      for (var i = 0; i < teams.length; i++)
+                                        DropdownMenuItem(value: i, child: Text('Time ${colors[i]}')),
+                                    ],
+                                    onChanged: (v) => set(() => side == 0 ? a = v! : b = v!)),
+                                field(t[side], 'Gols', TextInputType.number),
+                                field(t[side + 2], 'Pênaltis (se empatar)', TextInputType.number),
+                              ]
+                            ])),
+                            actions: [
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(c, true), child: const Text('Salvar')),
+                            ],
+                          )));
+              if (ok != true || !mounted) return;
+              final n = [for (final x in t) int.tryParse(x.text)];
+              if (a == b || n[0] == null || n[1] == null) {
+                return toast(context, 'Escolha dois times e informe os gols.');
+              }
+              final tie = n[0] == n[1];
+              if (tie && (n[2] == null || n[3] == null || n[2] == n[3])) {
+                return toast(context, 'Empate: informe o resultado dos pênaltis.');
+              }
+              change(() => e['games'].add({
+                    'a': a, 'b': b, 'ga': n[0], 'gb': n[1],
+                    'pa': tie ? n[2] : null, 'pb': tie ? n[3] : null,
+                  }));
+            }
+
+            Future<void> close() async {
+              if ((e['games'] as List).isEmpty) return toast(context, 'Lance ao menos um placar.');
+              if (!await confirm('Encerrar e computar o time da semana?') || !mounted) return;
+              final teams = e['teams'] as List;
+              final points = List.filled(teams.length, 0);
+              for (final g in e['games']) {
+                final aWins = g['ga'] > g['gb'] || (g['ga'] == g['gb'] && g['pa'] > g['pb']);
+                final int winner = aWins ? g['a'] : g['b'];
+                final int diff = (g['ga'] - g['gb']).abs();
+                points[winner] += 1000 + diff;
+                points[aWins ? g['b'] : g['a']] -= diff;
+              }
+              final best = points.reduce((x, y) => x > y ? x : y);
+              change(() {
+                e['week'] = [
+                  for (var i = 0; i < teams.length; i++)
+                    if (points[i] == best) ...teams[i]
+                ];
+                e['closed'] = true;
+              });
+            }
+
+            Future<void> draw() async {
+              if (e['teams'] != null &&
+                  !await confirm('Sortear novamente? Os times e placares serão perdidos.')) {
+                return;
+              }
+              if (!mounted) return;
               final count = (m['teamsCount'] ?? 2) as int;
               final pool = [for (final id in (e['ids'] as List).take(m['max'])) byId(id)];
               if (pool.length < count) return toast(context, 'Confirme mais jogadores.');
               pool.shuffle();
               pool.sort((a, b) => overall(b).compareTo(overall(a)));
               if (m['split'] == true) {
-                pool.sort((a, b) => (b['keeper'] == true ? 1 : 0) - (a['keeper'] == true ? 1 : 0));
+                int gk(Data p) => posOf(p, m['modality']) == 'Goleiro' ? 1 : 0;
+                pool.sort((a, b) => gk(b) - gk(a));
               }
               final teams = List.generate(count, (_) => <Data>[]);
               int total(List<Data> t) => t.fold(0, (s, p) => s + overall(p));
@@ -704,9 +890,12 @@ jobs:
                     : total(a).compareTo(total(b)));
                 open.first.add(p);
               }
-              change(() => e['teams'] = [
-                    for (final t in teams) [for (final p in t) p['id']]
-                  ]);
+              change(() {
+                e['teams'] = [
+                  for (final t in teams) [for (final p in t) p['id']]
+                ];
+                e['games'] = [];
+              });
             }
 
             Widget counter(String key, String label, String id) =>
@@ -728,26 +917,36 @@ jobs:
               final ids = e['ids'] as List;
               final teams = e['teams'] as List?;
               final colors = (m['colors'] ?? palette.keys.toList()) as List;
+              final closed = e['closed'] == true;
               return Scaffold(
                 appBar: AppBar(title: Text('${m['name']} - ${br(e['date'])}')),
                 body: ListView(padding: const EdgeInsets.all(12), children: [
                   ExpansionTile(
                       title: Text('Quem vai? ${ids.length}/${m['max']}'),
                       initiallyExpanded: teams == null,
+                      enabled: !closed,
                       children: [
-                        for (final p in players)
+                        for (final p in players.where((p) => m['playerIds'].contains(p['id'])))
                           CheckboxListTile(
                               title: Text(p['name']),
                               subtitle: ids.indexOf(p['id']) >= m['max']
                                   ? const Text('Lista de espera')
                                   : null,
                               value: ids.contains(p['id']),
-                              onChanged: (v) => change(() {
-                                    v == true ? ids.add(p['id']) : ids.remove(p['id']);
-                                    e['teams'] = null;
-                                  })),
+                              onChanged: closed
+                        ? null
+                        : (v) => change(() {
+                              if (v == true) {
+                                ids.add(p['id']);
+                              } else {
+                                ids.remove(p['id']);
+                                for (final t in teams ?? []) {
+                                  t.remove(p['id']);
+                                }
+                              }
+                            })),
                       ]),
-                  FilledButton(onPressed: draw, child: const Text('Sortear times')),
+                  FilledButton(onPressed: closed ? null : draw, child: const Text('Sortear times')),
                   if (teams != null)
                     for (var i = 0; i < teams.length; i++)
                       Card(
@@ -755,22 +954,37 @@ jobs:
                         ListTile(
                             leading: CircleAvatar(backgroundColor: palette[colors[i]]),
                             title: Text('Time ${colors[i]}')),
+                        pitch(teams[i], m['modality']),
                         for (final id in teams[i]) ...[
-                          ListTile(
-                              leading: avatar(byId(id)),
-                              title: Text(byId(id)['name']),
-                              trailing: IconButton(
-                                  tooltip: 'Time da semana',
-                                  icon: Icon(e['week'].contains(id) ? Icons.star : Icons.star_border),
-                                  onPressed: () => change(() => e['week'].contains(id)
-                                      ? e['week'].remove(id)
-                                      : e['week'].add(id)))),
+                          ListTile(title: Text(byId(id)['name'])),
                           Wrap(children: [
                             counter('goals', 'Gols', id),
                             counter('assists', 'Assist.', id),
                           ]),
                         ],
                       ])),
+                  if (teams != null) ...[
+                    const Text('Placares'),
+                    for (final g in e['games'])
+                      ListTile(
+                          title: Text('${colors[g['a']]} ${g['ga']} x ${g['gb']} ${colors[g['b']]}'),
+                          subtitle: g['pa'] == null ? null : Text('Pênaltis: ${g['pa']} x ${g['pb']}'),
+                          trailing: closed
+                              ? null
+                              : IconButton(
+                                  icon: const Icon(Icons.delete),
+                                  onPressed: () => change(() => e['games'].remove(g)))),
+                    if (!closed) ...[
+                      OutlinedButton(onPressed: addScore, child: const Text('Adicionar placar')),
+                      FilledButton(onPressed: close, child: const Text('Encerrar racha')),
+                    ] else
+                      OutlinedButton(
+                          onPressed: () => change(() {
+                                e['closed'] = false;
+                                e['week'] = [];
+                              }),
+                          child: const Text('Reabrir racha')),
+                  ],
                 ]),
               );
             }
