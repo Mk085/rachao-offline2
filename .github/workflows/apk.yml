@@ -7,9 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '17'}
+        with: {distribution: temurin, java-version: '21'}
       - uses: subosito/flutter-action@v2
-        with: {channel: stable}
+        with: {channel: stable, version: '3.50.4'}
       - name: Criar o projeto
         run: |
           flutter create rachao --platforms=android
