@@ -1,563 +1,702 @@
-name: APK
-on: [push, workflow_dispatch]
-permissions:
-  contents: write
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '17'}
-      - uses: subosito/flutter-action@v2
-        with: {channel: stable}
-      - name: Criar o projeto
-        run: |
-          flutter create rachao --platforms=android
-          cd rachao
-          cat > pubspec.yaml <<'FIM_PUBSPEC'
-          name: rachao
-          publish_to: none
-          version: 0.1.0+1
-          environment:
-            sdk: ^3.4.0
-          dependencies:
-            flutter:
-              sdk: flutter
-            shared_preferences: ^2.3.0
-            share_plus: ^12.0.0
-            image_picker: ^1.1.0
-          flutter:
-            uses-material-design: true
-          FIM_PUBSPEC
-          cat > lib/main.dart <<'FIM_DART'
-          import 'dart:convert';
-          import 'dart:ui' as ui;
-          import 'package:flutter/material.dart';
-          import 'package:flutter/rendering.dart';
-          import 'package:image_picker/image_picker.dart';
-          import 'package:share_plus/share_plus.dart';
-          import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-          typedef Data = Map<String, dynamic>;
-          const labels = ['RIT', 'FIN', 'PAS', 'DRI', 'DEF', 'FIS'];
-          const names = ['Ritmo', 'Finalização', 'Passe', 'Drible', 'Defesa', 'Físico'];
-          late SharedPreferences prefs;
-          List<Data> players = [], matches = [];
+const modalities = ['Futsal', 'Society', 'Campo'];
+const keeperModes = ['Obrigatório', 'Separado', 'Como linha'];
+typedef Data = Map<String, dynamic>;
+const labels = ['RIT', 'FIN', 'PAS', 'DRI', 'DEF', 'FIS'];
+const names = ['Ritmo', 'Finalização', 'Passe', 'Drible', 'Defesa', 'Físico'];
 
-          void save() =>
-              prefs.setString('v2', jsonEncode({'players': players, 'matches': matches}));
-          int overall(Data p) =>
-              ((p['stats'] as List).fold<int>(0, (s, v) => s + (v as int)) / 6).round();
-          double? average(Data p) {
-            final r = p['ratings'] as List;
-            if (r.isEmpty) return null;
-            return r.fold<double>(0, (s, v) => s + (v as num)) / r.length;
-          }
+late SharedPreferences prefs;
+List<Data> players = [];
+List<Data> matches = [];
 
-          Data byId(String id) => players.firstWhere((p) => p['id'] == id);
-          void toast(BuildContext c, String m) =>
-              ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
-          Widget avatar(Data p) => CircleAvatar(
-              backgroundImage:
-                  p['photo'] == null ? null : MemoryImage(base64Decode(p['photo'])),
-              child: p['photo'] == null ? Text('${overall(p)}') : null);
-          Widget field(TextEditingController c, String label, [TextInputType? type]) =>
-              Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: TextField(
-                      controller: c,
-                      keyboardType: type,
-                      decoration: InputDecoration(
-                          labelText: label, border: const OutlineInputBorder())));
+void save() =>
+    prefs.setString('v2', jsonEncode({'players': players, 'matches': matches}));
 
-          Future<void> main() async {
-            WidgetsFlutterBinding.ensureInitialized();
-            prefs = await SharedPreferences.getInstance();
-            final d = jsonDecode(prefs.getString('v2') ?? '{}');
-            players = [for (final e in d['players'] ?? []) Data.from(e)];
-            matches = [for (final e in d['matches'] ?? []) Data.from(e)];
-            runApp(MaterialApp(
-              title: 'Rachão',
-              debugShowCheckedModeBanner: false,
-              theme: ThemeData(
-                  brightness: Brightness.dark,
-                  colorSchemeSeed: const Color(0xFF00C853),
-                  scaffoldBackgroundColor: const Color(0xFF0D1512)),
-              home: const Home(),
-            ));
-          }
+int overall(Data p) {
+  final s = (p['stats'] as List?) ?? const [60, 60, 60, 60, 60, 60];
+  if (s.isEmpty) return 60;
+  return (s.fold<int>(0, (sum, v) => sum + (v as num).toInt()) / s.length)
+      .round();
+}
 
-          class Home extends StatefulWidget {
-            const Home({super.key});
-            @override
-            State<Home> createState() => _HomeState();
-          }
+double? average(Data p) {
+  final r = (p['ratings'] as List?) ?? const [];
+  if (r.isEmpty) return null;
+  return r.fold<double>(0, (sum, v) => sum + (v as num).toDouble()) / r.length;
+}
 
-          class _HomeState extends State<Home> {
-            int tab = 0;
+Data? tryById(String id) {
+  for (final p in players) {
+    if (p['id'] == id) return p;
+  }
+  return null;
+}
 
-            Future<void> go(Widget page) async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
-              setState(() {});
-            }
+void toast(BuildContext c, String m) =>
+    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
 
-            Widget leader(String title, num? Function(Data) value) {
-              final list = players.where((p) => (value(p) ?? 0) > 0).toList()
-                ..sort((a, b) => value(b)!.compareTo(value(a)!));
-              final top = list.isEmpty ? null : list.first;
-              final v = top == null ? null : value(top)!;
-              return Card(
-                  child: ListTile(
-                leading: top == null ? const Icon(Icons.emoji_events) : avatar(top),
-                title: Text(title),
-                subtitle: Text(top?['name'] ?? 'Sem dados ainda'),
-                trailing: Text(v == null ? '-' : (v is int ? '$v' : v.toStringAsFixed(1)),
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-                onTap: top == null ? null : () => go(CardPage(top)),
-              ));
-            }
+Widget avatar(Data p) => CircleAvatar(
+      backgroundImage:
+          p['photo'] == null ? null : MemoryImage(base64Decode(p['photo'])),
+      child: p['photo'] == null ? Text('${overall(p)}') : null,
+    );
 
-            Widget count(String label, int value) => Expanded(
-                child: Card(
-                    child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(children: [
-                          Text('$value', style: const TextStyle(fontSize: 32)),
-                          Text(label),
-                        ]))));
+Widget field(TextEditingController c, String label, [TextInputType? type]) =>
+    Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: c,
+        keyboardType: type,
+        decoration:
+            InputDecoration(labelText: label, border: const OutlineInputBorder()),
+      ),
+    );
 
-            @override
-            Widget build(BuildContext context) {
-              final pages = [
-                [
-                  Row(children: [
-                    count('Jogadores', players.length),
-                    count('Rachões', matches.length),
+Future<String?> ask(BuildContext context, String title, {String initial = ''}) {
+  final ctrl = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: ctrl, autofocus: true),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+        FilledButton(
+            onPressed: () => Navigator.pop(c, ctrl.text.trim()),
+            child: const Text('OK')),
+      ],
+    ),
+  );
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  prefs = await SharedPreferences.getInstance();
+  final raw = prefs.getString('v2');
+  if (raw != null) {
+    final d = jsonDecode(raw) as Map<String, dynamic>;
+    players = [
+      for (final e in (d['players'] as List? ?? const []))
+        Map<String, dynamic>.from(e as Map)
+    ];
+    matches = [
+      for (final e in (d['matches'] as List? ?? const []))
+        Map<String, dynamic>.from(e as Map)
+    ];
+  }
+  runApp(MaterialApp(
+    title: 'Rachão',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      brightness: Brightness.dark,
+      colorSchemeSeed: const Color(0xFF00C853),
+      scaffoldBackgroundColor: const Color(0xFF0D1512),
+    ),
+    home: const Home(),
+  ));
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key});
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  int tab = 0;
+
+  Future<void> go(Widget page) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    if (mounted) setState(() {});
+  }
+
+  Widget leader(String title, num? Function(Data) metric) {
+    final list = players.where((p) => (metric(p) ?? 0) > 0).toList()
+      ..sort((a, b) => (metric(b) ?? 0).compareTo(metric(a) ?? 0));
+    final top = list.isEmpty ? null : list.first;
+    final v = top == null ? null : metric(top);
+    return Card(
+      child: ListTile(
+        leading: top == null ? const Icon(Icons.emoji_events) : avatar(top),
+        title: Text(title),
+        subtitle: Text(top?['name'] ?? 'Sem dados ainda'),
+        trailing: Text(
+          v == null ? '-' : (v is int ? '$v' : v.toDouble().toStringAsFixed(1)),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        ),
+        onTap: top == null ? null : () => go(CardPage(top)),
+      ),
+    );
+  }
+
+  Widget count(String label, int value) => Expanded(
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(children: [
+              Text('$value', style: const TextStyle(fontSize: 32)),
+              Text(label),
+            ]),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      [
+        Row(children: [
+          count('Jogadores', players.length),
+          count('Rachões', matches.length),
+        ]),
+        leader('Melhor geral', overall),
+        leader('Artilheiro', (p) => (p['goals'] as num?)?.toInt() ?? 0),
+        leader('Garçom (assistências)', (p) => (p['assists'] as num?)?.toInt() ?? 0),
+        leader('Melhor nota média', average),
+      ],
+      [
+        if (players.isEmpty)
+          const Text('Toque em + para cadastrar um jogador.'),
+        for (final p in [...players]
+          ..sort((a, b) => overall(b).compareTo(overall(a))))
+          Card(
+            child: ListTile(
+              leading: avatar(p),
+              title: Text(p['name'] ?? ''),
+              subtitle: Text(
+                  '${(p['keeper'] == true) ? 'Goleiro' : 'Linha'}, geral ${overall(p)}'),
+              trailing: IconButton(
+                tooltip: 'Editar',
+                icon: const Icon(Icons.edit),
+                onPressed: () => go(PlayerForm(p)),
+              ),
+              onTap: () => go(CardPage(p)),
+            ),
+          ),
+      ],
+      [
+        if (matches.isEmpty) const Text('Toque em + para criar um rachão.'),
+        for (final m in matches)
+          Card(
+            child: ListTile(
+              title: Text(m['name'] ?? ''),
+              subtitle: Text(
+                  '${m['modality'] ?? ''}, ${m['when'] ?? ''}\n${m['place'] ?? ''}'),
+              isThreeLine: true,
+              onTap: () => go(MatchPage(m)),
+            ),
+          ),
+      ],
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: Text(['Painel', 'Jogadores', 'Rachões'][tab])),
+      body: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+          children: pages[tab]),
+      floatingActionButton: tab == 0
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () =>
+                  go(tab == 1 ? const PlayerForm(null) : const MatchForm()),
+              icon: const Icon(Icons.add),
+              label: Text(tab == 1 ? 'Jogador' : 'Rachão'),
+            ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: tab,
+        onDestinationSelected: (i) => setState(() => tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.dashboard), label: 'Painel'),
+          NavigationDestination(icon: Icon(Icons.people), label: 'Jogadores'),
+          NavigationDestination(
+              icon: Icon(Icons.sports_soccer), label: 'Rachões'),
+        ],
+      ),
+    );
+  }
+}
+
+class PlayerForm extends StatefulWidget {
+  const PlayerForm(this.player, {super.key});
+  final Data? player;
+  @override
+  State<PlayerForm> createState() => _PlayerFormState();
+}
+
+class _PlayerFormState extends State<PlayerForm> {
+  late final Data? old = widget.player;
+  late final name = TextEditingController(text: old?['name']?.toString());
+  late final games = TextEditingController(text: '${old?['games'] ?? 0}');
+  late final goals = TextEditingController(text: '${old?['goals'] ?? 0}');
+  late final assists = TextEditingController(text: '${old?['assists'] ?? 0}');
+  final rating = TextEditingController();
+  late bool keeper = old?['keeper'] == true;
+  late String? photo = old?['photo'] as String?;
+  late List<int> stats = [
+    for (final v in (old?['stats'] as List? ?? const [60, 60, 60, 60, 60, 60]))
+      (v as num).toInt()
+  ];
+
+  Future<void> pick() async {
+    final f = await ImagePicker().pickImage(
+        source: ImageSource.gallery, maxWidth: 500, imageQuality: 80);
+    if (f == null) return;
+    final bytes = await f.readAsBytes();
+    if (mounted) setState(() => photo = base64Encode(bytes));
+  }
+
+  void submit() {
+    if (name.text.trim().isEmpty) return toast(context, 'Informe o nome.');
+    double? n;
+    if (rating.text.trim().isNotEmpty) {
+      n = double.tryParse(rating.text.replaceAll(',', '.'));
+      if (n == null || n < 0 || n > 10) {
+        return toast(context, 'Nota de 0,0 a 10,0.');
+      }
+    }
+    final p = old ??
+        <String, dynamic>{
+          'id': '${DateTime.now().microsecondsSinceEpoch}',
+          'ratings': <double>[],
+        };
+    final ratings = List<double>.from(
+        (p['ratings'] as List? ?? const []).map((e) => (e as num).toDouble()));
+    if (n != null) ratings.add((n * 10).round() / 10);
+
+    p.addAll({
+      'name': name.text.trim(),
+      'keeper': keeper,
+      'photo': photo,
+      'stats': List<int>.from(stats),
+      'games': int.tryParse(games.text) ?? 0,
+      'goals': int.tryParse(goals.text) ?? 0,
+      'assists': int.tryParse(assists.text) ?? 0,
+      'ratings': ratings,
+    });
+    if (old == null) players.add(p);
+    save();
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text(old == null ? 'Novo jogador' : 'Perfil')),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          OutlinedButton.icon(
+              onPressed: pick,
+              icon: const Icon(Icons.photo),
+              label: Text(photo == null ? 'Adicionar foto' : 'Trocar foto')),
+          const SizedBox(height: 12),
+          field(name, 'Nome'),
+          SwitchListTile(
+              title: const Text('É goleiro'),
+              value: keeper,
+              onChanged: (v) => setState(() => keeper = v)),
+          for (var i = 0; i < 6; i++) ...[
+            Text('${names[i]}: ${stats[i]}'),
+            Slider(
+                min: 1,
+                max: 99,
+                value: stats[i].toDouble(),
+                onChanged: (v) => setState(() => stats[i] = v.round())),
+          ],
+          field(games, 'Jogos', TextInputType.number),
+          field(goals, 'Gols', TextInputType.number),
+          field(assists, 'Assistências', TextInputType.number),
+          field(rating, 'Nova nota do organizador (0 a 10)',
+              const TextInputType.numberWithOptions(decimal: true)),
+          if (old != null)
+            Text(
+                'Notas anteriores: ${((old!['ratings'] as List?) ?? const []).join(' | ')}'),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: submit, child: const Text('Salvar')),
+          if (old != null)
+            TextButton(
+              onPressed: () {
+                final id = old!['id'];
+                players.remove(old);
+                for (final m in matches) {
+                  (m['ids'] as List?)?.remove(id);
+                  final teams = m['teams'] as List?;
+                  if (teams != null) {
+                    for (final t in teams) {
+                      (t as List?)?.remove(id);
+                    }
+                  }
+                }
+                save();
+                Navigator.pop(context);
+              },
+              child: const Text('Excluir jogador'),
+            ),
+        ]),
+      );
+}
+
+class CardPage extends StatefulWidget {
+  const CardPage(this.player, {super.key});
+  final Data player;
+  @override
+  State<CardPage> createState() => _CardPageState();
+}
+
+class _CardPageState extends State<CardPage> {
+  final area = GlobalKey();
+
+  Future<void> export() async {
+    final ro = area.currentContext?.findRenderObject();
+    if (ro is! RenderRepaintBoundary) return;
+    final image = await ro.toImage(pixelRatio: 3);
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) return;
+    await SharePlus.instance.share(ShareParams(
+      files: [
+        XFile.fromData(data.buffer.asUint8List(), mimeType: 'image/png')
+      ],
+      fileNameOverrides: const ['carta.png'],
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.player;
+    final o = overall(p);
+    final s = (p['stats'] as List?) ?? const [60, 60, 60, 60, 60, 60];
+    final colors = o >= 75
+        ? const [Color(0xFFFFE9A0), Color(0xFFC89B2C)]
+        : o >= 65
+            ? const [Color(0xFFF1F4F6), Color(0xFF9AA7B0)]
+            : const [Color(0xFFE8B58A), Color(0xFF9C6238)];
+    const ink = Color(0xFF231A05);
+    TextStyle style(double size) =>
+        TextStyle(color: ink, fontSize: size, fontWeight: FontWeight.w900);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Carta')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Center(
+          child: RepaintBoundary(
+            key: area,
+            child: Container(
+              width: 300,
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: colors),
+                borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(24), bottom: Radius.circular(120)),
+              ),
+              child: Column(children: [
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Column(children: [
+                    Text('$o', style: style(48)),
+                    Text(p['keeper'] == true ? 'GOL' : 'LIN', style: style(18)),
                   ]),
-                  leader('Melhor geral', overall),
-                  leader('Artilheiro', (p) => p['goals'] as int),
-                  leader('Garçom (assistências)', (p) => p['assists'] as int),
-                  leader('Melhor nota média', average),
-                ],
-                [
-                  if (players.isEmpty) const Text('Toque em + para cadastrar um jogador.'),
-                  for (final p in [...players]
-                    ..sort((a, b) => overall(b).compareTo(overall(a))))
-                    Card(
-                        child: ListTile(
-                      leading: avatar(p),
-                      title: Text(p['name']),
-                      subtitle: Text('${p['keeper'] ? 'Goleiro' : 'Linha'}, geral ${overall(p)}'),
-                      trailing: IconButton(
-                          tooltip: 'Editar',
-                          icon: const Icon(Icons.edit),
-                          onPressed: () => go(PlayerForm(p))),
-                      onTap: () => go(CardPage(p)),
-                    )),
-                ],
-                [
-                  if (matches.isEmpty) const Text('Toque em + para criar um rachão.'),
-                  for (final m in matches)
-                    Card(
-                        child: ListTile(
-                      title: Text(m['name']),
-                      subtitle: Text('${m['modality']}, ${m['when']}\n${m['place']}'),
-                      isThreeLine: true,
-                      onTap: () => go(MatchPage(m)),
-                    )),
-                ],
-              ];
-              return Scaffold(
-                appBar: AppBar(title: Text(['Painel', 'Jogadores', 'Rachões'][tab])),
-                body: ListView(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-                    children: pages[tab]),
-                floatingActionButton: tab == 0
-                    ? null
-                    : FloatingActionButton.extended(
-                        onPressed: () => go(tab == 1 ? const PlayerForm(null) : const MatchForm()),
-                        icon: const Icon(Icons.add),
-                        label: Text(tab == 1 ? 'Jogador' : 'Rachão')),
-                bottomNavigationBar: NavigationBar(
-                    selectedIndex: tab,
-                    onDestinationSelected: (i) => setState(() => tab = i),
-                    destinations: const [
-                      NavigationDestination(icon: Icon(Icons.dashboard), label: 'Painel'),
-                      NavigationDestination(icon: Icon(Icons.people), label: 'Jogadores'),
-                      NavigationDestination(icon: Icon(Icons.sports_soccer), label: 'Rachões'),
-                    ]),
-              );
-            }
-          }
+                  Container(
+                    width: 150,
+                    height: 160,
+                    color: Colors.black12,
+                    child: p['photo'] == null
+                        ? const Icon(Icons.person, size: 110, color: ink)
+                        : Image.memory(base64Decode(p['photo']),
+                            fit: BoxFit.cover),
+                  ),
+                ]),
+                const SizedBox(height: 8),
+                Text((p['name'] ?? '').toString().toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style(24)),
+                const Divider(color: ink),
+                for (var i = 0; i < 3; i++)
+                  Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                    Text('${s[i]} ${labels[i]}', style: style(20)),
+                    Text('${s[i + 3]} ${labels[i + 3]}', style: style(20)),
+                  ]),
+                const SizedBox(height: 40),
+              ]),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+            'Jogos ${p['games'] ?? 0} | Gols ${p['goals'] ?? 0} | Assist. ${p['assists'] ?? 0} | Nota ${average(p)?.toStringAsFixed(1) ?? '-'}',
+            textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+            onPressed: export,
+            icon: const Icon(Icons.share),
+            label: const Text('Exportar carta')),
+      ]),
+    );
+  }
+}
 
-          class PlayerForm extends StatefulWidget {
-            const PlayerForm(this.player, {super.key});
-            final Data? player;
-            @override
-            State<PlayerForm> createState() => _PlayerFormState();
-          }
+class MatchForm extends StatefulWidget {
+  const MatchForm({super.key});
+  @override
+  State<MatchForm> createState() => _MatchFormState();
+}
 
-          class _PlayerFormState extends State<PlayerForm> {
-            late final Data? old = widget.player;
-            late final name = TextEditingController(text: old?['name']);
-            late final games = TextEditingController(text: '${old?['games'] ?? 0}');
-            late final goals = TextEditingController(text: '${old?['goals'] ?? 0}');
-            late final assists = TextEditingController(text: '${old?['assists'] ?? 0}');
-            final rating = TextEditingController();
-            late bool keeper = old?['keeper'] ?? false;
-            late String? photo = old?['photo'];
-            late List<int> stats = List<int>.from(old?['stats'] ?? [60, 60, 60, 60, 60, 60]);
+class _MatchFormState extends State<MatchForm> {
+  final name = TextEditingController();
+  final place = TextEditingController();
+  final max = TextEditingController(text: '14');
+  String modality = 'Society';
+  DateTime date = DateTime.now();
 
-            Future<void> pick() async {
-              final f = await ImagePicker()
-                  .pickImage(source: ImageSource.gallery, maxWidth: 500, imageQuality: 80);
-              if (f == null) return;
-              final bytes = await f.readAsBytes();
-              if (mounted) setState(() => photo = base64Encode(bytes));
-            }
+  Future<void> pickDate() async {
+    final now = DateTime.now();
+    final initial = date.isBefore(now) ? now : date;
+    final d = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (d == null || !mounted) return;
+    final t = await showTimePicker(
+        context: context, initialTime: TimeOfDay.fromDateTime(date));
+    if (t == null || !mounted) return;
+    setState(() => date = DateTime(d.year, d.month, d.day, t.hour, t.minute));
+  }
 
-            void submit() {
-              if (name.text.trim().isEmpty) return toast(context, 'Informe o nome.');
-              final n = double.tryParse(rating.text.replaceAll(',', '.'));
-              if (rating.text.isNotEmpty && (n == null || n < 0 || n > 10)) {
-                return toast(context, 'Nota de 0,0 a 10,0.');
+  String get when {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(date.day)}/${two(date.month)} ${two(date.hour)}:${two(date.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Novo rachão')),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          field(name, 'Nome'),
+          field(place, 'Local e cidade'),
+          field(max, 'Vagas', TextInputType.number),
+          SegmentedButton<String>(
+            segments: [
+              for (final m in modalities)
+                ButtonSegment(value: m, label: Text(m)),
+            ],
+            selected: {modality},
+            onSelectionChanged: (s) => setState(() => modality = s.first),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(onPressed: pickDate, child: Text('Data e hora: $when')),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: () {
+              final n = int.tryParse(max.text);
+              if (name.text.trim().isEmpty || n == null || n < 2 || n > 100) {
+                return toast(context, 'Informe o nome e de 2 a 100 vagas.');
               }
-              final p = old ?? <String, dynamic>{
-                'id': '${DateTime.now().microsecondsSinceEpoch}',
-                'ratings': [],
-              };
-              p.addAll({
+              matches.add({
                 'name': name.text.trim(),
-                'keeper': keeper,
-                'photo': photo,
-                'stats': stats,
-                'games': int.tryParse(games.text) ?? 0,
-                'goals': int.tryParse(goals.text) ?? 0,
-                'assists': int.tryParse(assists.text) ?? 0,
+                'place': place.text.trim(),
+                'modality': modality,
+                'when': when,
+                'max': n,
+                'ids': <String>[],
+                'teams': null,
+                'keeperMode': 0,
               });
-              if (n != null) (p['ratings'] as List).add((n * 10).round() / 10);
-              if (old == null) players.add(p);
               save();
               Navigator.pop(context);
-            }
+            },
+            child: const Text('Criar rachão'),
+          ),
+        ]),
+      );
+}
 
-            @override
-            Widget build(BuildContext context) => Scaffold(
-                  appBar: AppBar(title: Text(old == null ? 'Novo jogador' : 'Perfil')),
-                  body: ListView(padding: const EdgeInsets.all(16), children: [
-                    OutlinedButton.icon(
-                        onPressed: pick,
-                        icon: const Icon(Icons.photo),
-                        label: Text(photo == null ? 'Adicionar foto' : 'Trocar foto')),
-                    const SizedBox(height: 12),
-                    field(name, 'Nome'),
-                    SwitchListTile(
-                        title: const Text('É goleiro'),
-                        value: keeper,
-                        onChanged: (v) => setState(() => keeper = v)),
-                    for (var i = 0; i < 6; i++) ...[
-                      Text('${names[i]}: ${stats[i]}'),
-                      Slider(
-                          min: 1,
-                          max: 99,
-                          value: stats[i].toDouble(),
-                          onChanged: (v) => setState(() => stats[i] = v.round())),
-                    ],
-                    field(games, 'Jogos', TextInputType.number),
-                    field(goals, 'Gols', TextInputType.number),
-                    field(assists, 'Assistências', TextInputType.number),
-                    field(rating, 'Nova nota do organizador (0 a 10)',
-                        const TextInputType.numberWithOptions(decimal: true)),
-                    if (old != null) Text('Notas anteriores: ${(old!['ratings'] as List).join(' | ')}'),
-                    const SizedBox(height: 12),
-                    FilledButton(onPressed: submit, child: const Text('Salvar')),
-                    if (old != null)
-                      TextButton(
-                          onPressed: () {
-                            players.remove(old);
-                            for (final m in matches) {
-                              (m['ids'] as List).remove(old!['id']);
-                              m['teams'] = null;
-                            }
-                            save();
-                            Navigator.pop(context);
-                          },
-                          child: const Text('Excluir jogador')),
-                  ]),
-                );
-          }
+class MatchPage extends StatefulWidget {
+  const MatchPage(this.match, {super.key});
+  final Data match;
+  @override
+  State<MatchPage> createState() => _MatchPageState();
+}
 
-          class CardPage extends StatefulWidget {
-            const CardPage(this.player, {super.key});
-            final Data player;
-            @override
-            State<CardPage> createState() => _CardPageState();
-          }
+class _MatchPageState extends State<MatchPage> {
+  Data get m => widget.match;
+  List<String> get ids => List<String>.from((m['ids'] as List?) ?? const []);
+  int get max => (m['max'] as num?)?.toInt() ?? 14;
+  int get keeperMode => (m['keeperMode'] as num?)?.toInt() ?? 0;
 
-          class _CardPageState extends State<CardPage> {
-            final area = GlobalKey();
+  void saveIds(List<String> next) {
+    m['ids'] = next;
+    m['teams'] = null;
+    save();
+    setState(() {});
+  }
 
-            Future<void> export() async {
-              final box = area.currentContext!.findRenderObject() as RenderRepaintBoundary;
-              final image = await box.toImage(pixelRatio: 3);
-              final data = await image.toByteData(format: ui.ImageByteFormat.png);
-              await SharePlus.instance.share(ShareParams(
-                files: [XFile.fromData(data!.buffer.asUint8List(), mimeType: 'image/png')],
-                fileNameOverrides: ['carta.png'],
-              ));
-            }
+  Future<void> editMax() async {
+    final res = await ask(context, 'Quantidade de vagas', initial: '$max');
+    final n = int.tryParse(res ?? '');
+    if (n == null || !mounted) return;
+    if (n < 2 || n > 100) {
+      return toast(context, 'Vagas: de 2 a 100.');
+    }
+    m['max'] = n;
+    m['teams'] = null;
+    save();
+    setState(() {});
+  }
 
-            @override
-            Widget build(BuildContext context) {
-              final p = widget.player;
-              final o = overall(p);
-              final colors = o >= 75
-                  ? const [Color(0xFFFFE9A0), Color(0xFFC89B2C)]
-                  : o >= 65
-                      ? const [Color(0xFFF1F4F6), Color(0xFF9AA7B0)]
-                      : const [Color(0xFFE8B58A), Color(0xFF9C6238)];
-              const ink = Color(0xFF231A05);
-              TextStyle style(double size) =>
-                  TextStyle(color: ink, fontSize: size, fontWeight: FontWeight.w900);
-              return Scaffold(
-                appBar: AppBar(title: const Text('Carta')),
-                body: ListView(padding: const EdgeInsets.all(16), children: [
-                  Center(
-                      child: RepaintBoundary(
-                    key: area,
-                    child: Container(
-                      width: 300,
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                            begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
-                        borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(24), bottom: Radius.circular(120)),
-                      ),
-                      child: Column(children: [
-                        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                          Column(children: [
-                            Text('$o', style: style(48)),
-                            Text(p['keeper'] ? 'GOL' : 'LIN', style: style(18)),
-                          ]),
-                          Container(
-                            width: 150,
-                            height: 160,
-                            color: Colors.black12,
-                            child: p['photo'] == null
-                                ? const Icon(Icons.person, size: 110, color: ink)
-                                : Image.memory(base64Decode(p['photo']), fit: BoxFit.cover),
-                          ),
-                        ]),
-                        const SizedBox(height: 8),
-                        Text(p['name'].toUpperCase(),
-                            maxLines: 1, overflow: TextOverflow.ellipsis, style: style(24)),
-                        const Divider(color: ink),
-                        for (var i = 0; i < 3; i++)
-                          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                            Text('${p['stats'][i]} ${labels[i]}', style: style(20)),
-                            Text('${p['stats'][i + 3]} ${labels[i + 3]}', style: style(20)),
-                          ]),
-                        const SizedBox(height: 40),
-                      ]),
-                    ),
-                  )),
-                  const SizedBox(height: 16),
-                  Text(
-                      'Jogos ${p['games']} | Gols ${p['goals']} | Assist. ${p['assists']} | Nota ${average(p)?.toStringAsFixed(1) ?? '-'}',
-                      textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                      onPressed: export,
-                      icon: const Icon(Icons.share),
-                      label: const Text('Exportar carta')),
-                ]),
-              );
-            }
-          }
+  Future<void> draw() async {
+    final countStr = await ask(context, 'Quantas equipes?', initial: '2');
+    final count = int.tryParse(countStr ?? '');
+    if (count == null || !mounted) return;
+    final pool = [
+      for (final id in ids.take(max))
+        if (tryById(id) != null) tryById(id)!,
+    ];
+    if (count < 2 || pool.length < count) {
+      return toast(context, 'Confirme mais jogadores.');
+    }
+    final teams = List.generate(count, (_) => <Data>[]);
+    int total(List<Data> t) => t.fold(0, (s, p) => s + overall(p));
 
-          class MatchForm extends StatefulWidget {
-            const MatchForm({super.key});
-            @override
-            State<MatchForm> createState() => _MatchFormState();
-          }
+    final keepers = pool.where((p) => p['keeper'] == true).toList()..shuffle();
+    final line = pool.where((p) => p['keeper'] != true).toList()
+      ..shuffle()
+      ..sort((a, b) => overall(b).compareTo(overall(a)));
 
-          class _MatchFormState extends State<MatchForm> {
-            final name = TextEditingController();
-            final place = TextEditingController();
-            final max = TextEditingController(text: '14');
-            String modality = 'Society';
-            DateTime date = DateTime.now();
+    void place(Data p) {
+      final open = [...teams]
+        ..sort((a, b) => a.length != b.length
+            ? a.length.compareTo(b.length)
+            : total(a).compareTo(total(b)));
+      open.first.add(p);
+    }
 
-            Future<void> pickDate() async {
-              final d = await showDatePicker(
-                  context: context,
-                  initialDate: date,
-                  firstDate: DateTime.now(),
-                  lastDate: DateTime.now().add(const Duration(days: 365)));
-              if (d == null || !mounted) return;
-              final t = await showTimePicker(
-                  context: context, initialTime: TimeOfDay.fromDateTime(date));
-              if (t == null || !mounted) return;
-              setState(() => date = DateTime(d.year, d.month, d.day, t.hour, t.minute));
-            }
+    if (keeperMode == 0) {
+      if (keepers.length < count) {
+        return toast(context, 'Faltam goleiros: ${keepers.length} de $count.');
+      }
+      for (var i = 0; i < count; i++) {
+        teams[i].add(keepers[i]);
+      }
+      for (final k in keepers.skip(count)) {
+        place(k);
+      }
+    } else if (keeperMode == 2) {
+      for (final k in keepers) {
+        place(k);
+      }
+    }
+    for (final p in line) {
+      place(p);
+    }
 
-            String get when {
-              String two(int n) => n.toString().padLeft(2, '0');
-              return '${two(date.day)}/${two(date.month)} ${two(date.hour)}:${two(date.minute)}';
-            }
+    m['teams'] = [
+      for (final t in teams) [for (final p in t) p['id']]
+    ];
+    save();
+    setState(() {});
+  }
 
-            @override
-            Widget build(BuildContext context) => Scaffold(
-                  appBar: AppBar(title: const Text('Novo rachão')),
-                  body: ListView(padding: const EdgeInsets.all(16), children: [
-                    field(name, 'Nome'),
-                    field(place, 'Local e cidade'),
-                    field(max, 'Vagas', TextInputType.number),
-                    SegmentedButton<String>(
-                        segments: [
-                          for (final m in ['Futsal', 'Society', 'Campo'])
-                            ButtonSegment(value: m, label: Text(m)),
-                        ],
-                        selected: {modality},
-                        onSelectionChanged: (s) => setState(() => modality = s.first)),
-                    const SizedBox(height: 12),
-                    OutlinedButton(onPressed: pickDate, child: Text('Data e hora: $when')),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                        onPressed: () {
-                          final n = int.tryParse(max.text);
-                          if (name.text.trim().isEmpty || n == null || n < 2 || n > 100) {
-                            return toast(context, 'Informe o nome e de 2 a 100 vagas.');
-                          }
-                          matches.add({
-                            'name': name.text.trim(),
-                            'place': place.text.trim(),
-                            'modality': modality,
-                            'when': when,
-                            'max': n,
-                            'ids': [],
-                            'teams': null,
-                          });
-                          save();
-                          Navigator.pop(context);
-                        },
-                        child: const Text('Criar rachão')),
-                  ]),
-                );
-          }
+  @override
+  Widget build(BuildContext context) {
+    final currentIds = ids;
+    final teams = m['teams'] as List?;
 
-          class MatchPage extends StatefulWidget {
-            const MatchPage(this.match, {super.key});
-            final Data match;
-            @override
-            State<MatchPage> createState() => _MatchPageState();
-          }
-
-          class _MatchPageState extends State<MatchPage> {
-            int count = 2;
-            bool splitKeepers = false;
-
-            void draw() {
-              final m = widget.match;
-              final pool = [for (final id in (m['ids'] as List).take(m['max'])) byId(id)];
-              if (pool.length < count) return toast(context, 'Confirme mais jogadores.');
-              final teams = List.generate(count, (_) => <Data>[]);
-              int total(List<Data> t) => t.fold(0, (s, p) => s + overall(p));
-              pool.shuffle();
-              pool.sort((a, b) => overall(b).compareTo(overall(a)));
-              void place(Data p) {
-                final open = [...teams]..sort((a, b) => a.length != b.length
-                    ? a.length.compareTo(b.length)
-                    : total(a).compareTo(total(b)));
-                open.first.add(p);
-              }
-
-              if (splitKeepers) {
-                pool.where((p) => p['keeper'] == true).toList().forEach(place);
-                pool.where((p) => p['keeper'] != true).toList().forEach(place);
-              } else {
-                pool.forEach(place);
-              }
-              setState(() => m['teams'] = [
-                    for (final t in teams) [for (final p in t) p['id']]
-                  ]);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(m['name'] ?? ''),
+        actions: [
+          IconButton(
+              tooltip: 'Alterar vagas',
+              onPressed: editMax,
+              icon: const Icon(Icons.edit)),
+          IconButton(
+            tooltip: 'Excluir rachão',
+            icon: const Icon(Icons.delete),
+            onPressed: () {
+              matches.remove(m);
               save();
-            }
-
-            @override
-            Widget build(BuildContext context) {
-              final m = widget.match;
-              final ids = m['ids'] as List;
-              final max = m['max'] as int;
-              return Scaffold(
-                appBar: AppBar(title: Text(m['name']), actions: [
-                  IconButton(
-                      tooltip: 'Excluir rachão',
-                      icon: const Icon(Icons.delete),
-                      onPressed: () {
-                        matches.remove(m);
-                        save();
-                        Navigator.pop(context);
-                      }),
-                ]),
-                body: ListView(padding: const EdgeInsets.all(12), children: [
-                  Text('1. Quem vai? ${ids.length.clamp(0, max)}/$max',
-                      style: Theme.of(context).textTheme.titleLarge),
-                  if (players.isEmpty) const Text('Cadastre jogadores na aba Jogadores.'),
-                  for (final p in players)
-                    CheckboxListTile(
-                      secondary: avatar(p),
-                      title: Text(p['name']),
-                      subtitle: ids.indexOf(p['id']) >= max ? const Text('Lista de espera') : null,
-                      value: ids.contains(p['id']),
-                      onChanged: (v) {
-                        setState(() {
-                          v == true ? ids.add(p['id']) : ids.remove(p['id']);
-                          m['teams'] = null;
-                        });
-                        save();
-                      },
-                    ),
-                  const Divider(),
-                  Text('2. Sorteio', style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  SegmentedButton<int>(
-                      segments: [
-                        for (final n in [2, 3, 4]) ButtonSegment(value: n, label: Text('$n times')),
-                      ],
-                      selected: {count},
-                      onSelectionChanged: (s) => setState(() => count = s.first)),
-                  SwitchListTile(
-                      title: const Text('Separar goleiros (opcional)'),
-                      value: splitKeepers,
-                      onChanged: (v) => setState(() => splitKeepers = v)),
-                  FilledButton.icon(
-                      onPressed: draw,
-                      icon: const Icon(Icons.shuffle),
-                      label: const Text('Sortear times')),
-                  if (m['teams'] != null)
-                    for (var i = 0; i < (m['teams'] as List).length; i++)
-                      Card(
-                          child: Column(children: [
-                        ListTile(title: Text('Time ${i + 1}')),
-                        for (final id in m['teams'][i])
-                          ListTile(
-                              leading: avatar(byId(id)),
-                              title: Text(byId(id)['name']),
-                              trailing: Text('${overall(byId(id))}')),
-                      ])),
-                ]),
+              Navigator.pop(context);
+            },
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          Text('1. Quem vai? ${currentIds.length.clamp(0, max)}/$max',
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          if (players.isEmpty)
+            const Text('Cadastre jogadores na aba Jogadores.'),
+          for (final p in players) ...[
+            Builder(builder: (_) {
+              final id = p['id'].toString();
+              final checked = currentIds.contains(id);
+              return CheckboxListTile(
+                value: checked,
+                title: Text(p['name'] ?? ''),
+                subtitle: Text(
+                    '${p['keeper'] == true ? 'Goleiro' : 'Linha'} • OVR ${overall(p)}'),
+                onChanged: (v) {
+                  final next = [...currentIds];
+                  if (v == true) {
+                    if (!next.contains(id)) next.add(id);
+                  } else {
+                    next.remove(id);
+                  }
+                  saveIds(next);
+                },
               );
-            }
-          }
-          FIM_DART
-          rm -rf test
-      - name: Compilar
-        run: cd rachao && flutter pub get && flutter build apk --release
-      - name: Publicar o APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp rachao/build/app/outputs/flutter-apk/app-release.apk rachao.apk
-          gh release create "v$GITHUB_RUN_NUMBER" rachao.apk --repo "$GITHUB_REPOSITORY" --title "Rachão $GITHUB_RUN_NUMBER" --notes "APK de teste"
+            }),
+          ],
+          const Divider(height: 28),
+          DropdownButtonFormField<int>(
+            value: keeperMode,
+            decoration: const InputDecoration(
+                labelText: 'Modo de goleiros', border: OutlineInputBorder()),
+            items: [
+              for (var i = 0; i < keeperModes.length; i++)
+                DropdownMenuItem(value: i, child: Text(keeperModes[i])),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              m['keeperMode'] = v;
+              m['teams'] = null;
+              save();
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: draw,
+            icon: const Icon(Icons.shuffle),
+            label: const Text('Sortear equipes'),
+          ),
+          if (teams != null) ...[
+            const SizedBox(height: 16),
+            for (var i = 0; i < teams.length; i++)
+              Card(
+                child: ListTile(
+                  title: Text('Time ${i + 1}'),
+                  subtitle: Text([
+                    for (final id in (teams[i] as List))
+                      if (tryById(id.toString()) != null)
+                        tryById(id.toString())!['name']
+                  ].join(', ')),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
