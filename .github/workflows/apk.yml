@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '21'}
+        with: {distribution: temurin, java-version: '17'}
       - uses: subosito/flutter-action@v2
         with: {channel: stable}
       - name: Criar o projeto
@@ -72,6 +72,21 @@ jobs:
           String allPos(Data p) {
             final v = {for (final mod in positions.keys) ...posList(p, mod)};
             return v.isEmpty ? 'Sem posição' : v.join(', ');
+          }
+
+          List<Widget> report(String id, String title, String period) {
+            final r = stats(id, period);
+            String mean(int total) => total == 0 ? '-' : (r['Gols']! / total).toStringAsFixed(2);
+            return [
+              ListTile(title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold))),
+              for (final x in r.entries)
+                ListTile(dense: true, title: Text(x.key), trailing: Text('${x.value}')),
+              ListTile(dense: true, title: const Text('Gols por racha'), trailing: Text(mean(r['Rachas']!))),
+              ListTile(
+                  dense: true,
+                  title: const Text('Gols por partida'),
+                  trailing: Text(mean(r['Partidas']!))),
+            ];
           }
 
           Widget epicCard(Data p) {
@@ -190,12 +205,17 @@ jobs:
           String br(String iso) => iso.split('-').reversed.join('/');
           String iso(DateTime d) => d.toIso8601String().substring(0, 10);
           Map<String, int> stats(String id, [String period = '']) {
-            final r = {'Jogos': 0, 'Gols': 0, 'Assistências': 0, 'Time da semana': 0};
+            final r = {'Rachas': 0, 'Partidas': 0, 'Gols': 0, 'Assistências': 0, 'Time da semana': 0};
             for (final m in matches) {
               for (final e in m['sessions'] ?? []) {
                 if (!(e['date'] as String).startsWith(period)) continue;
-                if (e['teams'] != null && (e['teams'] as List).any((t) => t.contains(id))) {
-                  r['Jogos'] = r['Jogos']! + 1;
+                final teams = (e['teams'] ?? []) as List;
+                final team = teams.indexWhere((t) => t.contains(id));
+                if (team >= 0 && (e['games'] as List).isNotEmpty) {
+                  final played =
+                      (e['games'] as List).where((g) => g['a'] == team || g['b'] == team).length;
+                  if (played > 0) r['Rachas'] = r['Rachas']! + 1;
+                  r['Partidas'] = r['Partidas']! + played;
                 }
                 r['Gols'] = r['Gols']! + ((e['goals'][id] ?? 0) as int);
                 r['Assistências'] = r['Assistências']! + ((e['assists'][id] ?? 0) as int);
@@ -346,7 +366,7 @@ jobs:
             }
 
             List<Widget> settings() => [
-                  const ListTile(title: Text('Versão 8')),
+                  const ListTile(title: Text('Versão 9')),
                   SwitchListTile(
                       title: const Text('Tema escuro'),
                       value: dark.value,
@@ -592,8 +612,8 @@ jobs:
                             save();
                           }),
                   ]),
-                  for (final e in stats(p['id']).entries)
-                    ListTile(dense: true, title: Text(e.key), trailing: Text('${e.value}')),
+                  ...report(p['id'], 'Em ${DateTime.now().year}', '${DateTime.now().year}'),
+                  ...report(p['id'], 'Geral', ''),
                   const SizedBox(height: 16),
                   FilledButton.icon(
                       onPressed: export,
@@ -1142,4 +1162,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp rachao/build/app/outputs/flutter-apk/app-release.apk bagre-manager.apk
-          gh release create "v$GITHUB_RUN_NUMBER" bagre-manager.apk --repo "$GITHUB_REPOSITORY" --title "Bagre Manager v8 ($GITHUB_RUN_NUMBER)" --notes "APK de teste"
+          gh release create "v$GITHUB_RUN_NUMBER" bagre-manager.apk --repo "$GITHUB_REPOSITORY" --title "Bagre Manager v9 ($GITHUB_RUN_NUMBER)" --notes "APK de teste"
