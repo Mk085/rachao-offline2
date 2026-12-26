@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '21'}
+        with: {distribution: temurin, java-version: '17'}
       - uses: subosito/flutter-action@v2
         with: {channel: stable}
       - name: Criar o projeto
@@ -24,8 +24,8 @@ jobs:
             flutter:
               sdk: flutter
             shared_preferences: ^2.3.0
-            share_plus: ^13.3.1
-            image_picker: ^1.2.4
+            share_plus: ^12.0.0
+            image_picker: ^1.1.0
             file_selector: ^1.0.3
           flutter:
             uses-material-design: true
@@ -366,7 +366,7 @@ jobs:
             }
 
             List<Widget> settings() => [
-                  const ListTile(title: Text('Versão 9')),
+                  const ListTile(title: Text('Versão 10')),
                   SwitchListTile(
                       title: const Text('Tema escuro'),
                       value: dark.value,
@@ -486,6 +486,9 @@ jobs:
 
             void submit() {
               if (name.text.trim().isEmpty) return toast(context, 'Informe o nome.');
+              if (stats.any((v) => v < 1 || v > 99)) {
+                return toast(context, 'Atributos devem ser de 1 a 99.');
+              }
               final p = old ?? <String, dynamic>{
                 'id': '${DateTime.now().microsecondsSinceEpoch}',
               };
@@ -534,14 +537,17 @@ jobs:
                                   posm[widget.match['modality']] = list;
                                 })),
                     ]),
-                    for (var i = 0; i < 6; i++) ...[
-                      Text('${names[i]}: ${stats[i]}'),
-                      Slider(
-                          min: 1,
-                          max: 99,
-                          value: stats[i].toDouble(),
-                          onChanged: (v) => setState(() => stats[i] = v.round())),
-                    ],
+                    const Text('Atributos (1 a 99)'),
+                    const SizedBox(height: 8),
+                    for (var i = 0; i < 6; i++)
+                      Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: TextFormField(
+                              initialValue: '${stats[i]}',
+                              keyboardType: TextInputType.number,
+                              onChanged: (v) => stats[i] = int.tryParse(v) ?? 0,
+                              decoration: InputDecoration(
+                                  labelText: names[i], border: const OutlineInputBorder()))),
                     const SizedBox(height: 12),
                     FilledButton(onPressed: submit, child: const Text('Salvar')),
                     if (old != null)
@@ -910,7 +916,6 @@ jobs:
                                     ],
                                     onChanged: (v) => set(() => side == 0 ? a = v! : b = v!)),
                                 field(t[side], 'Gols', TextInputType.number),
-                                field(t[side + 2], 'Pênaltis (se empatar)', TextInputType.number),
                               ]
                             ])),
                             actions: [
@@ -923,34 +928,64 @@ jobs:
               if (a == b || n[0] == null || n[1] == null) {
                 return toast(context, 'Escolha dois times e informe os gols.');
               }
-              final tie = n[0] == n[1];
-              if (tie && (n[2] == null || n[3] == null || n[2] == n[3])) {
-                return toast(context, 'Empate: informe o resultado dos pênaltis.');
+              change(() => e['games'].add({'a': a, 'b': b, 'ga': n[0], 'gb': n[1]}));
+            }
+
+            Future<Map<String, int>?> penalties(List<int> tied) async {
+              final colors = sessionColors(m);
+              final values = <String, int>{};
+              final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                        title: const Text('Empate em vitórias: pênaltis'),
+                        content: SingleChildScrollView(
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          for (final i in tied)
+                            TextField(
+                                keyboardType: TextInputType.number,
+                                onChanged: (v) => values['$i'] = int.tryParse(v) ?? -1,
+                                decoration: InputDecoration(labelText: 'Time ${colors[i]}')),
+                        ])),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+                          FilledButton(
+                              onPressed: () => Navigator.pop(c, true), child: const Text('Confirmar')),
+                        ],
+                      ));
+              if (ok != true || !mounted) return null;
+              final list = values.values.toList()..sort();
+              if (list.length != tied.length || list.first < 0 || list.last == list[list.length - 2]) {
+                toast(context, 'Preencha todos; só um time pode vencer.');
+                return null;
               }
-              change(() => e['games'].add({
-                    'a': a, 'b': b, 'ga': n[0], 'gb': n[1],
-                    'pa': tie ? n[2] : null, 'pb': tie ? n[3] : null,
-                  }));
+              return values;
             }
 
             Future<void> close() async {
-              if ((e['games'] as List).isEmpty) return toast(context, 'Lance ao menos um placar.');
+              if ((e['games'] as List).isEmpty) return toast(context, 'Lance ao menos um jogo.');
               if (!await confirm('Encerrar e computar o time da semana?') || !mounted) return;
               final teams = e['teams'] as List;
-              final points = List.filled(teams.length, 0);
+              final wins = List.filled(teams.length, 0);
+              final played = <int>{};
               for (final g in e['games']) {
-                final aWins = g['ga'] > g['gb'] || (g['ga'] == g['gb'] && g['pa'] > g['pb']);
-                final int winner = aWins ? g['a'] : g['b'];
-                final int diff = (g['ga'] - g['gb']).abs();
-                points[winner] += 1000 + diff;
-                points[aWins ? g['b'] : g['a']] -= diff;
+                final int ta = g['a'], tb = g['b'];
+                played.addAll([ta, tb]);
+                if (g['ga'] > g['gb']) wins[ta]++;
+                if (g['gb'] > g['ga']) wins[tb]++;
               }
-              final best = points.reduce((x, y) => x > y ? x : y);
+              final most = played.map((i) => wins[i]).reduce((x, y) => x > y ? x : y);
+              var best = played.where((i) => wins[i] == most).toList()..sort();
+              Map<String, int>? shootout;
+              if (best.length > 1) {
+                shootout = await penalties(best);
+                if (shootout == null || !mounted) return;
+                final top = shootout.values.reduce((x, y) => x > y ? x : y);
+                best = best.where((i) => shootout!['$i'] == top).toList();
+              }
               change(() {
-                e['week'] = [
-                  for (var i = 0; i < teams.length; i++)
-                    if (points[i] == best) ...teams[i]
-                ];
+                e['penalty'] = shootout;
+                e['week'] = [...teams[best.first]];
                 e['closed'] = true;
               });
             }
@@ -1124,6 +1159,13 @@ jobs:
                               : IconButton(
                                   icon: const Icon(Icons.delete),
                                   onPressed: () => change(() => e['games'].remove(g)))),
+                    if (closed && e['penalty'] != null)
+                      ListTile(
+                          title: const Text('Decisão nos pênaltis'),
+                          subtitle: Text([
+                            for (final x in (e['penalty'] as Map).entries)
+                              '${colors[int.parse(x.key)]} ${x.value}'
+                          ].join(' x '))),
                     if (!closed) ...[
                       OutlinedButton(onPressed: addScore, child: const Text('Registrar jogo')),
                       FilledButton(onPressed: close, child: const Text('Encerrar racha')),
@@ -1132,6 +1174,7 @@ jobs:
                           onPressed: () => change(() {
                                 e['closed'] = false;
                                 e['week'] = [];
+                                e['penalty'] = null;
                               }),
                           child: const Text('Reabrir racha')),
                   ],
@@ -1162,4 +1205,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp rachao/build/app/outputs/flutter-apk/app-release.apk bagre-manager.apk
-          gh release create "v$GITHUB_RUN_NUMBER" bagre-manager.apk --repo "$GITHUB_REPOSITORY" --title "Bagre Manager v9 ($GITHUB_RUN_NUMBER)" --notes "APK de teste"
+          gh release create "v$GITHUB_RUN_NUMBER" bagre-manager.apk --repo "$GITHUB_REPOSITORY" --title "Bagre Manager v10 ($GITHUB_RUN_NUMBER)" --notes "APK de teste"
